@@ -221,7 +221,7 @@ func (a *App) runVersion(ctx context.Context, args []string) int {
 }
 
 func parseLimitOffsetFlags(pf *parsedFlags) (int, int, error) {
-	limit := 0
+	limit := sepe.DefaultCLILimit
 	if pf.seen["limit"] {
 		v, err := sepe.ParseStrictBase10Int(pf.values["limit"])
 		if err != nil {
@@ -282,6 +282,10 @@ func (a *App) runDataset(ctx context.Context, kind sepe.DatasetKind, args []stri
 		if yerr != nil {
 			return WriteError(ctx, a.Stderr, human, &sepe.ValidationError{Message: "flag --year must be a non-negative integer (YYYY)"})
 		}
+		if year == 0 {
+			// Zero is the library's "use the current year" value, never a real year.
+			return WriteError(ctx, a.Stderr, human, &sepe.ValidationError{Message: "flag --year must be a calendar year (YYYY); omit it to use the current year"})
+		}
 		filter.Year = year
 	}
 	limit, offset, lerr := parseLimitOffsetFlags(pf)
@@ -303,7 +307,7 @@ func (a *App) runDataset(ctx context.Context, kind sepe.DatasetKind, args []stri
 			}
 			return ExitOK
 		}
-		if werr := writeJSON(ctx, a.Stdout, res); werr != nil {
+		if werr := writeResultJSON(ctx, a.Stdout, &res.ResultMeta, res.Rows); werr != nil {
 			return WriteError(ctx, a.Stderr, false, fmt.Errorf("failed writing output: %w", werr))
 		}
 		return ExitOK
@@ -319,7 +323,7 @@ func (a *App) runDataset(ctx context.Context, kind sepe.DatasetKind, args []stri
 			}
 			return ExitOK
 		}
-		if werr := writeJSON(ctx, a.Stdout, res); werr != nil {
+		if werr := writeResultJSON(ctx, a.Stdout, &res.ResultMeta, res.Rows); werr != nil {
 			return WriteError(ctx, a.Stderr, false, fmt.Errorf("failed writing output: %w", werr))
 		}
 		return ExitOK
@@ -335,7 +339,7 @@ func (a *App) runDataset(ctx context.Context, kind sepe.DatasetKind, args []stri
 			}
 			return ExitOK
 		}
-		if werr := writeJSON(ctx, a.Stdout, res); werr != nil {
+		if werr := writeResultJSON(ctx, a.Stdout, &res.ResultMeta, res.Rows); werr != nil {
 			return WriteError(ctx, a.Stderr, false, fmt.Errorf("failed writing output: %w", werr))
 		}
 		return ExitOK
@@ -432,8 +436,9 @@ Notes:
   - Data: Servicio Público de Empleo Estatal - SEPE, license CC-BY 4.0
     (http://publications.europa.eu/resource/authority/licence/CC_BY_4_0).
   - Counts masked by SEPE as '<5' are never converted to 0.
+  - Place names match in published or natural order ("Coruña, A" or "A Coruña").
   - Exit codes: 0 ok, 1 runtime/upstream/data error, 2 usage/config error, 3 not found.
-  - Strictly read-only: zero disk writes; JSON GET requests only.
+  - Strictly read-only: zero disk writes; HTTP GET requests for CSV files only.
 `
 }
 
@@ -445,12 +450,13 @@ func commandUsage(cmd string) (string, bool) {
 Fetch Paro_por_municipios_<year>_csv.csv and filter it locally.
 
 Flags:
-  --year YYYY        Dataset year (2006..latest published; default: current year)
+  --year YYYY        Dataset year (2006..latest published; default: current year,
+                     or the previous one, with a warning, if not published yet)
   --municipio TEXT   Municipality code or accent/case-insensitive name substring
   --provincia TEXT   Province code or accent/case-insensitive name substring
   --ccaa TEXT        Autonomous Community code or accent/case-insensitive name substring
   --mes MONTH        YYYYMM, month number 1..12, or Spanish month name (e.g. enero)
-  --limit N          Maximum rows to return (0 = unlimited; default 0)
+  --limit N          Maximum rows to return (default 1000; 0 = unlimited)
   --offset N         Rows to skip before returning results (default 0)
   --human            Render sanitized human-readable output instead of JSON
 
@@ -463,12 +469,13 @@ Counts masked as '<5' are reported with value=null and suppressed_lt5=true.
 Fetch Contratos_por_municipios_<year>_csv.csv and filter it locally.
 
 Flags:
-  --year YYYY        Dataset year (2006..latest published; default: current year)
+  --year YYYY        Dataset year (2006..latest published; default: current year,
+                     or the previous one, with a warning, if not published yet)
   --municipio TEXT   Municipality code or accent/case-insensitive name substring
   --provincia TEXT   Province code or accent/case-insensitive name substring
   --ccaa TEXT        Autonomous Community code or accent/case-insensitive name substring
   --mes MONTH        YYYYMM, month number 1..12, or Spanish month name (e.g. enero)
-  --limit N          Maximum rows to return (0 = unlimited; default 0)
+  --limit N          Maximum rows to return (default 1000; 0 = unlimited)
   --offset N         Rows to skip before returning results (default 0)
   --human            Render sanitized human-readable output instead of JSON
 
@@ -481,15 +488,17 @@ Counts masked as '<5' are reported with value=null and suppressed_lt5=true.
 Fetch Gastos_Prestaciones_<year>_csv.csv (province-level, thousands of euros).
 
 Flags:
-  --year YYYY        Dataset year (2010..latest published; default: current year)
+  --year YYYY        Dataset year (2010..latest published; default: current year,
+                     or the previous one, with a warning, if not published yet)
   --provincia TEXT   Province code or accent/case-insensitive name substring
   --ccaa TEXT        Autonomous Community code or accent/case-insensitive name substring
   --mes MONTH        YYYYMM, month number 1..12, or Spanish month name (e.g. enero)
-  --limit N          Maximum rows to return (0 = unlimited; default 0)
+  --limit N          Maximum rows to return (default 1000; 0 = unlimited)
   --offset N         Rows to skip before returning results (default 0)
   --human            Render sanitized human-readable output instead of JSON
 
-SEPE emits one TOTAL aggregate row per month (is_total=true, empty province fields).
+Since 2019, SEPE adds one TOTAL aggregate row per month (is_total=true, empty province
+fields); files for 2010-2018 have none.
 Data: Servicio Público de Empleo Estatal - SEPE, CC-BY 4.0.
 `, true
 	case "catalog":

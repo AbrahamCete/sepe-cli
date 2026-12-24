@@ -29,6 +29,20 @@ func joinCSV(banner, header string, rows ...string) []byte {
 	return []byte(b.String())
 }
 
+// parseAll runs a payload through the production page collector without filters.
+func parseAll[T any](body []byte, kind DatasetKind, year int, build rowBuilder[T]) (*resultPage[T], error) {
+	def, _ := DatasetDefFor(kind)
+	return collectPage(body, def, &normalizedFilter{year: year}, build)
+}
+
+func parseParo(body []byte) (*resultPage[ParoRow], error) {
+	return parseAll(body, KindParo, 2026, buildParoRow)
+}
+
+func parseGastos(body []byte, year int) (*resultPage[GastosRow], error) {
+	return parseAll(body, KindGastos, year, buildGastosRow)
+}
+
 func paroFixture() []byte {
 	return joinCSV(paroBanner, paroHeader,
 		"202601;Enero de 2026;1;Andaluc\xeda;4;Almer\xeda;04001;Abla;65;0;10;24;0;10;21;10;<5;5;45;<5",
@@ -84,9 +98,9 @@ func TestParseParoCSVSuppressionHonesty(t *testing.T) {
 	if utf8.Valid(body) {
 		t.Fatalf("fixture must be Latin-1 bytes that are invalid UTF-8")
 	}
-	parsed, err := ParseParoCSV(body)
+	parsed, err := parseParo(body)
 	if err != nil {
-		t.Fatalf("ParseParoCSV: %v", err)
+		t.Fatalf("parseParo: %v", err)
 	}
 	if len(parsed.rows) != 4 {
 		t.Fatalf("rows = %d, want 4", len(parsed.rows))
@@ -120,13 +134,13 @@ func TestParseParoCSVSuppressionHonesty(t *testing.T) {
 	if parsed.suppressed != 4 {
 		t.Fatalf("dataset suppressed = %d, want 4", parsed.suppressed)
 	}
-	if len(parsed.months) != 3 || parsed.months[0].Code != "202601" || parsed.months[2].Name != "Marzo de 2026" {
-		t.Fatalf("months = %+v", parsed.months)
+	if len(parsed.info.months) != 3 || parsed.info.months[0].Code != "202601" || parsed.info.months[2].Name != "Marzo de 2026" {
+		t.Fatalf("months = %+v", parsed.info.months)
 	}
 }
 
 func TestParseContratosCSV(t *testing.T) {
-	parsed, err := ParseContratosCSV(contratosFixture())
+	parsed, err := parseAll(contratosFixture(), KindContratos, 2026, buildContratosRow)
 	if err != nil {
 		t.Fatalf("ParseContratosCSV: %v", err)
 	}
@@ -146,7 +160,7 @@ func TestParseContratosCSV(t *testing.T) {
 }
 
 func TestParseGastosCSVDecimalsAndTotalRow(t *testing.T) {
-	parsed, err := ParseGastosCSV(gastosFixture())
+	parsed, err := parseGastos(gastosFixture(), 2026)
 	if err != nil {
 		t.Fatalf("ParseGastosCSV: %v", err)
 	}
@@ -197,7 +211,7 @@ func TestParseRejectsMalformedInputs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseParoCSV(tc.body)
+			_, err := parseParo(tc.body)
 			if err == nil {
 				t.Fatalf("expected error")
 			}
@@ -214,21 +228,21 @@ func TestParseRejectsMalformedInputs(t *testing.T) {
 	t.Run("gastos rejects double separators", func(t *testing.T) {
 		body := joinCSV(gastosBanner, gastosHeader,
 			"202601;Enero de 2026;1;Andaluc\xeda;4;Almer\xeda;1.234,56;1;1;1;1")
-		if _, err := ParseGastosCSV(body); err == nil || !strings.Contains(err.Error(), "unexpected decimal value") {
+		if _, err := parseGastos(body, 2026); err == nil || !strings.Contains(err.Error(), "unexpected decimal value") {
 			t.Fatalf("expected decimal error, got %v", err)
 		}
 	})
 	t.Run("gastos rejects masked token in decimal column", func(t *testing.T) {
 		body := joinCSV(gastosBanner, gastosHeader,
 			"202601;Enero de 2026;1;Andaluc\xeda;4;Almer\xeda;<5;1;1;1;1")
-		if _, err := ParseGastosCSV(body); err == nil || !strings.Contains(err.Error(), "unexpected decimal value") {
+		if _, err := parseGastos(body, 2026); err == nil || !strings.Contains(err.Error(), "unexpected decimal value") {
 			t.Fatalf("expected decimal error, got %v", err)
 		}
 	})
 	t.Run("gastos rejects TOTAL row with province", func(t *testing.T) {
 		body := joinCSV(gastosBanner, gastosHeader,
 			"202601;Enero de 2026;;TOTAL;4;Almer\xeda;1;1;1;1;1")
-		if _, err := ParseGastosCSV(body); err == nil || !strings.Contains(err.Error(), "TOTAL row") {
+		if _, err := parseGastos(body, 2026); err == nil || !strings.Contains(err.Error(), "TOTAL row") {
 			t.Fatalf("expected TOTAL row error, got %v", err)
 		}
 	})
@@ -243,9 +257,9 @@ func TestControlAndBiDiFieldsAreStrippedOnParse(t *testing.T) {
 		t.Fatalf("failed to inject control characters into fixture")
 	}
 	body := []byte(poisoned)
-	parsed, err := ParseParoCSV(body)
+	parsed, err := parseParo(body)
 	if err != nil {
-		t.Fatalf("ParseParoCSV: %v", err)
+		t.Fatalf("parseParo: %v", err)
 	}
 	if got := parsed.rows[0].MunicipalityName; got != "Abla" {
 		t.Fatalf("municipality = %q, want sanitized Abla", got)

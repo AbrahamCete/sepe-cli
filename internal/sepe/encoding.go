@@ -23,7 +23,13 @@ var cp1252Table = [32]rune{
 // removed. Invalid UTF-8 never survives decoding because every byte maps to a rune.
 func DecodeText(data []byte) string {
 	data = stripUTF8BOM(data)
-	if utf8.Valid(data) {
+	return decodeLine(data, utf8.Valid(data))
+}
+
+// decodeLine decodes a fragment of a payload whose encoding was already detected on the
+// whole body.
+func decodeLine(data []byte, isUTF8 bool) string {
+	if isUTF8 {
 		return string(data)
 	}
 	var b strings.Builder

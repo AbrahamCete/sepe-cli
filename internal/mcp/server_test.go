@@ -508,10 +508,13 @@ func TestMCPInitializeParamValidation(t *testing.T) {
 		params map[string]any
 		msg    string
 	}{
-		{"missing protocolVersion", map[string]any{"capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "x"}}, "missing protocolVersion"},
+		{"missing protocolVersion", map[string]any{"capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "x", "version": "1"}}, "missing protocolVersion"},
 		{"unexpected field", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "extra": true}, "unexpected field"},
 		{"capabilities not object", map[string]any{"protocolVersion": "2025-06-18", "capabilities": []any{}}, "capabilities must be a JSON object"},
 		{"clientInfo.name wrong type", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": 5}}, "clientInfo.name must be a string"},
+		{"missing capabilities", map[string]any{"protocolVersion": "2025-06-18", "clientInfo": map[string]any{"name": "x", "version": "1"}}, "missing capabilities"},
+		{"missing clientInfo", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}}, "missing clientInfo"},
+		{"clientInfo without version", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "x"}}, "clientInfo.version must be a string"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

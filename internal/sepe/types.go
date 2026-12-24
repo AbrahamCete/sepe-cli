@@ -39,6 +39,9 @@ const (
 	// MaxOffset bounds pagination offsets.
 	MaxOffset = 1_000_000
 
+	// DefaultCLILimit is the default page size for CLI dataset commands. It covers a full
+	// year of the province-level dataset; 0 must be requested explicitly for all rows.
+	DefaultCLILimit = 1000
 	// DefaultMCPLimit is the default page size for MCP tool calls.
 	DefaultMCPLimit = 100
 	// MaxMCPToolLimit is the maximum page size accepted by MCP tool calls.
@@ -268,7 +271,7 @@ type GastosResult struct {
 
 // SearchFilter carries validated query parameters for a dataset lookup.
 type SearchFilter struct {
-	Year      int
+	Year      int // 0 selects the current year, or the previous one if not yet published
 	Municipio string
 	Provincia string
 	CCAA      string
@@ -298,6 +301,9 @@ func isControlOrFormatRune(r rune) bool {
 
 // StripControlAndBiDi removes ASCII/C1 controls, BiDi formatting runes, and line separators.
 func StripControlAndBiDi(s string) string {
+	if !HasControlChars(s) {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
@@ -328,12 +334,16 @@ func RedactSensitive(s string) string {
 }
 
 // FoldSearch normalizes Spanish/Latin text for accent- and case-insensitive matching
-// (for example "A Coruña" and "a coruna" fold identically).
+// (for example "A Coruña" and "a coruna" fold identically). Combining marks and invisible
+// format runes are dropped, so decomposed and precomposed accents fold to the same text.
 func FoldSearch(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	lastSpace := true
 	for _, r := range strings.ToLower(s) {
+		if unicode.In(r, unicode.Mn, unicode.Cf) {
+			continue
+		}
 		r = foldLatinRune(r)
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
@@ -344,6 +354,23 @@ func FoldSearch(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// foldInvertedName folds an official name published with its article or qualifier after
+// a comma in natural order: "Coruña, A" becomes "a coruna" and "Fondó de les Neus, el/Hondón
+// de las Nieves" becomes "el fondo de les neus hondon de las nieves". It returns "" when no
+// part of the name is inverted.
+func foldInvertedName(name string) string {
+	if !strings.Contains(name, ",") {
+		return ""
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if head, tail, ok := strings.Cut(part, ","); ok {
+			parts[i] = tail + " " + head
+		}
+	}
+	return FoldSearch(strings.Join(parts, "/"))
 }
 
 func foldLatinRune(r rune) rune {
@@ -432,6 +459,16 @@ func ParseExactJSONInt64(raw []byte) (int64, error) {
 		}
 	}
 	return strconv.ParseInt(string(b), 10, 64)
+}
+
+// stripInvisible removes zero-width and other invisible format runes.
+func stripInvisible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func intPtr(n int) *int { return &n }

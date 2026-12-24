@@ -25,8 +25,9 @@ SEPE. `sepe-cli` no está afiliado al SEPE.
   `<5`. Nunca se convierten en `0`: se devuelven con `raw: "<5"`, `value: null` y
   `suppressed_lt5: true`, con aviso explícito y `aggregate_totals_exact: false`.
 - En `prestaciones`, los valores usan coma decimal en años recientes (`38821,05`) y la fila
-  `TOTAL` mensual del SEPE se conserva marcada con `is_total: true`.
-- Filtros de municipio, provincia, comunidad autónoma y mes sin distinguir mayúsculas ni tildes.
+  `TOTAL` mensual (publicada desde 2019) se conserva marcada con `is_total: true`.
+- Filtros de municipio, provincia, comunidad autónoma y mes sin distinguir mayúsculas ni tildes;
+  `A Coruña` encuentra `Coruña, A`. Los años incompletos (como 2013 y 2020) incluyen un aviso.
 
 ## CLI y servidor MCP
 

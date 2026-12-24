@@ -88,6 +88,82 @@ func writeContext(ctx context.Context, w io.Writer, data []byte) error {
 	}
 }
 
+// streamFlushBytes is the pending output size that triggers a write.
+const streamFlushBytes = 64 << 10
+
+// streamWriter writes large outputs in chunks so that memory use does not grow with the
+// number of rows. The first error is kept and returned by flush.
+type streamWriter struct {
+	ctx context.Context
+	w   io.Writer
+	buf []byte
+	err error
+}
+
+func newStreamWriter(ctx context.Context, w io.Writer) *streamWriter {
+	return &streamWriter{ctx: ctx, w: w}
+}
+
+func (sw *streamWriter) Write(p []byte) (int, error) {
+	if sw.err != nil {
+		return 0, sw.err
+	}
+	sw.buf = append(sw.buf, p...)
+	if len(sw.buf) >= streamFlushBytes {
+		if err := sw.flush(); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+func (sw *streamWriter) flush() error {
+	if sw.err == nil && len(sw.buf) > 0 {
+		sw.err = writeContext(sw.ctx, sw.w, sw.buf)
+		sw.buf = sw.buf[:0]
+	}
+	return sw.err
+}
+
+// writeResultJSON writes a dataset result one row at a time. Its output is identical to
+// writeJSON applied to the whole result.
+func writeResultJSON[T any](ctx context.Context, w io.Writer, meta *sepe.ResultMeta, rows []T) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(struct {
+		*sepe.ResultMeta
+		Rows []T `json:"rows"`
+	}{meta, []T{}}); err != nil {
+		return err
+	}
+	out := newStreamWriter(ctx, w)
+	if len(rows) == 0 {
+		_, _ = out.Write(escapeJSONDisplayControls(buf.Bytes()))
+		return out.flush()
+	}
+	const emptyTail = "]\n}\n"
+	_, _ = out.Write(escapeJSONDisplayControls(bytes.TrimSuffix(buf.Bytes(), []byte(emptyTail))))
+	enc.SetIndent("    ", "  ")
+	for i := range rows {
+		sep := ",\n    "
+		if i == 0 {
+			sep = "\n    "
+		}
+		buf.Reset()
+		if err := enc.Encode(&rows[i]); err != nil {
+			return err
+		}
+		_, _ = io.WriteString(out, sep)
+		if _, err := out.Write(escapeJSONDisplayControls(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))); err != nil {
+			return err
+		}
+	}
+	_, _ = io.WriteString(out, "\n  "+emptyTail)
+	return out.flush()
+}
+
 func writeJSON(ctx context.Context, w io.Writer, v any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -135,7 +211,7 @@ func formatLimit(limit int) string {
 	return strconv.Itoa(limit)
 }
 
-func writeResultFooter(buf *bytes.Buffer, meta *sepe.ResultMeta) {
+func writeResultFooter(buf io.Writer, meta *sepe.ResultMeta) {
 	if meta.SuppressedCells > 0 {
 		fmt.Fprintf(buf, "Suppressed cells: %d (SEPE masks values below %s; value=null, suppressed_lt5=true; never zero; aggregates are not exact)\n", meta.SuppressedCells, sepe.SuppressionMarker)
 	}
@@ -149,7 +225,7 @@ func writeResultFooter(buf *bytes.Buffer, meta *sepe.ResultMeta) {
 	fmt.Fprintf(buf, "Source: %s — %s\n", sanitizeText(meta.Source.Name), sanitizeText(meta.Source.DatasetURL))
 }
 
-func writeCommonHeader(buf *bytes.Buffer, title string, meta *sepe.ResultMeta) {
+func writeCommonHeader(buf io.Writer, title string, meta *sepe.ResultMeta) {
 	fmt.Fprintf(buf, "%s — %d\n", sanitizeText(title), meta.Year)
 	fmt.Fprintf(buf, "Rows: showing %d of %d matched (%d rows in dataset; offset %d; limit %s)\n",
 		meta.ReturnedRows, meta.MatchedRows, meta.DatasetRows, meta.Offset, formatLimit(meta.Limit))
@@ -160,13 +236,13 @@ func writeCommonHeader(buf *bytes.Buffer, title string, meta *sepe.ResultMeta) {
 }
 
 func renderParoHuman(ctx context.Context, w io.Writer, res *sepe.ParoResult) error {
-	var buf bytes.Buffer
-	writeCommonHeader(&buf, "SEPE — Registered unemployment by municipality", &res.ResultMeta)
+	buf := newStreamWriter(ctx, w)
+	writeCommonHeader(buf, "SEPE — Registered unemployment by municipality", &res.ResultMeta)
 	if len(res.Rows) == 0 {
-		fmt.Fprintln(&buf, "(no rows)")
+		fmt.Fprintln(buf, "(no rows)")
 	}
 	for _, r := range res.Rows {
-		fmt.Fprintf(&buf, "%s | %s (%s) | %s (%s) | %s (%s) | total=%s | men<25=%s men25-45=%s men45+=%s | women<25=%s women25-45=%s women45+=%s | agric=%s industry=%s constr=%s services=%s no-prev=%s\n",
+		fmt.Fprintf(buf, "%s | %s (%s) | %s (%s) | %s (%s) | total=%s | men<25=%s men25-45=%s men45+=%s | women<25=%s women25-45=%s women45+=%s | agric=%s industry=%s constr=%s services=%s no-prev=%s\n",
 			sanitizeText(r.MonthCode),
 			sanitizeText(r.MunicipalityName), sanitizeText(r.MunicipalityCode),
 			sanitizeText(r.ProvinceName), sanitizeText(r.ProvinceCode),
@@ -177,19 +253,19 @@ func renderParoHuman(ctx context.Context, w io.Writer, res *sepe.ParoResult) err
 			formatCountCell(r.Agriculture), formatCountCell(r.Industry), formatCountCell(r.Construction),
 			formatCountCell(r.Services), formatCountCell(r.NoPreviousEmployment))
 	}
-	buf.WriteString(strings.Repeat("-", 72) + "\n")
-	writeResultFooter(&buf, &res.ResultMeta)
-	return writeContext(ctx, w, buf.Bytes())
+	fmt.Fprintln(buf, strings.Repeat("-", 72))
+	writeResultFooter(buf, &res.ResultMeta)
+	return buf.flush()
 }
 
 func renderContratosHuman(ctx context.Context, w io.Writer, res *sepe.ContratosResult) error {
-	var buf bytes.Buffer
-	writeCommonHeader(&buf, "SEPE — Registered contracts by municipality", &res.ResultMeta)
+	buf := newStreamWriter(ctx, w)
+	writeCommonHeader(buf, "SEPE — Registered contracts by municipality", &res.ResultMeta)
 	if len(res.Rows) == 0 {
-		fmt.Fprintln(&buf, "(no rows)")
+		fmt.Fprintln(buf, "(no rows)")
 	}
 	for _, r := range res.Rows {
-		fmt.Fprintf(&buf, "%s | %s (%s) | %s (%s) | %s (%s) | total=%s | perm-men=%s temp-men=%s conv-perm-men=%s | perm-women=%s temp-women=%s conv-perm-women=%s | agric=%s industry=%s constr=%s services=%s\n",
+		fmt.Fprintf(buf, "%s | %s (%s) | %s (%s) | %s (%s) | total=%s | perm-men=%s temp-men=%s conv-perm-men=%s | perm-women=%s temp-women=%s conv-perm-women=%s | agric=%s industry=%s constr=%s services=%s\n",
 			sanitizeText(r.MonthCode),
 			sanitizeText(r.MunicipalityName), sanitizeText(r.MunicipalityCode),
 			sanitizeText(r.ProvinceName), sanitizeText(r.ProvinceCode),
@@ -199,16 +275,16 @@ func renderContratosHuman(ctx context.Context, w io.Writer, res *sepe.ContratosR
 			formatCountCell(r.PermanentContractsWomen), formatCountCell(r.TemporaryContractsWomen), formatCountCell(r.ConvertedPermanentWomen),
 			formatCountCell(r.Agriculture), formatCountCell(r.Industry), formatCountCell(r.Construction), formatCountCell(r.Services))
 	}
-	buf.WriteString(strings.Repeat("-", 72) + "\n")
-	writeResultFooter(&buf, &res.ResultMeta)
-	return writeContext(ctx, w, buf.Bytes())
+	fmt.Fprintln(buf, strings.Repeat("-", 72))
+	writeResultFooter(buf, &res.ResultMeta)
+	return buf.flush()
 }
 
 func renderGastosHuman(ctx context.Context, w io.Writer, res *sepe.GastosResult) error {
-	var buf bytes.Buffer
-	writeCommonHeader(&buf, "SEPE — Unemployment benefit expenditure by province (thousands of euros)", &res.ResultMeta)
+	buf := newStreamWriter(ctx, w)
+	writeCommonHeader(buf, "SEPE — Unemployment benefit expenditure by province (thousands of euros)", &res.ResultMeta)
 	if len(res.Rows) == 0 {
-		fmt.Fprintln(&buf, "(no rows)")
+		fmt.Fprintln(buf, "(no rows)")
 	}
 	for _, r := range res.Rows {
 		scope := "province"
@@ -223,7 +299,7 @@ func renderGastosHuman(ctx context.Context, w io.Writer, res *sepe.GastosResult)
 			ccaaName = "TOTAL"
 			ccaaCode = "-"
 		}
-		fmt.Fprintf(&buf, "%s | %s (%s) | %s (%s) | %s | total=%s | contributory=%s | subsidy=%s | active-insertion=%s | agrarian=%s\n",
+		fmt.Fprintf(buf, "%s | %s (%s) | %s (%s) | %s | total=%s | contributory=%s | subsidy=%s | active-insertion=%s | agrarian=%s\n",
 			sanitizeText(r.MonthCode),
 			fallbackDash(provName), fallbackDash(provCode),
 			fallbackDash(ccaaName), fallbackDash(ccaaCode),
@@ -234,10 +310,10 @@ func renderGastosHuman(ctx context.Context, w io.Writer, res *sepe.GastosResult)
 			formatDecimalCell(r.ActiveInsertionIncome),
 			formatDecimalCell(r.AgriculturalCasualSubsidy))
 	}
-	buf.WriteString("Values are in thousands of euros (miles de euros); decimal comma preserved as published.\n")
-	buf.WriteString(strings.Repeat("-", 72) + "\n")
-	writeResultFooter(&buf, &res.ResultMeta)
-	return writeContext(ctx, w, buf.Bytes())
+	fmt.Fprintln(buf, "Values are in thousands of euros (miles de euros); decimal comma preserved as published.")
+	fmt.Fprintln(buf, strings.Repeat("-", 72))
+	writeResultFooter(buf, &res.ResultMeta)
+	return buf.flush()
 }
 
 func renderCatalogHuman(ctx context.Context, w io.Writer, res *sepe.CatalogResult) error {

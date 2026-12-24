@@ -2,7 +2,9 @@ package sepe
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,7 +30,7 @@ type monthMatcher struct {
 	monthNum int
 }
 
-func (m *monthMatcher) matches(code, name string) bool {
+func (m *monthMatcher) matches(code string) bool {
 	if m == nil {
 		return true
 	}
@@ -58,6 +60,7 @@ func parseMonthFilter(raw string) (*monthMatcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	trimmed = strings.TrimSpace(stripInvisible(trimmed))
 	if allDigits(trimmed) {
 		switch len(trimmed) {
 		case 6:
@@ -89,6 +92,10 @@ type textMatcher struct {
 	folded string
 	num    int
 	isNum  bool
+
+	// Consecutive rows usually repeat the same name, so the last outcome is reused.
+	lastName  string
+	lastMatch bool
 }
 
 func newTextMatcher(field, raw string) (*textMatcher, error) {
@@ -97,7 +104,7 @@ func newTextMatcher(field, raw string) (*textMatcher, error) {
 		return nil, err
 	}
 	m := &textMatcher{raw: validated, folded: FoldSearch(validated)}
-	if n, perr := ParseStrictBase10Int(validated); perr == nil {
+	if n, perr := ParseStrictBase10Int(strings.TrimSpace(stripInvisible(validated))); perr == nil {
 		m.num = n
 		m.isNum = true
 	}
@@ -109,15 +116,48 @@ func (m *textMatcher) match(code, name string) bool {
 		return true
 	}
 	if m.isNum {
-		if cn, err := ParseStrictBase10Int(strings.TrimSpace(code)); err == nil && cn == m.num {
+		if cn, err := ParseStrictBase10Int(code); err == nil && cn == m.num {
 			return true
 		}
 	}
-	return strings.Contains(FoldSearch(name), m.folded)
+	return m.matchName(name)
+}
+
+// matchName looks for the filter in the published name and in its natural word order,
+// because SEPE publishes names such as "Coruña, A" and "Madrid, Comunidad de".
+func (m *textMatcher) matchName(name string) bool {
+	if name != m.lastName {
+		m.lastName = name
+		m.lastMatch = strings.Contains(FoldSearch(name), m.folded) ||
+			strings.Contains(foldInvertedName(name), m.folded)
+	}
+	return m.lastMatch
+}
+
+// singleProvinceCCAA lists the published province names of communities made of one
+// province, whose community name ("Comunidad de Madrid") also commonly names the province.
+// Names are used because the 2013 benefits file publishes wrong province and CCAA codes.
+var singleProvinceCCAA = map[string]bool{
+	"Asturias": true, "Balears, Illes": true, "Cantabria": true, "Madrid": true,
+	"Murcia": true, "Navarra": true, "Rioja, La": true,
+}
+
+// provinceMatcher applies the provincia filter.
+type provinceMatcher struct {
+	province  *textMatcher
+	community *textMatcher
+}
+
+func (m *provinceMatcher) match(r *tableRow) bool {
+	if m == nil || m.province.match(r.provinceCode, r.provinceName) {
+		return true
+	}
+	return singleProvinceCCAA[r.provinceName] && m.community.matchName(r.ccaaName)
 }
 
 type normalizedFilter struct {
 	year      int
+	yearGiven bool
 	municipio string
 	provincia string
 	ccaa      string
@@ -126,8 +166,20 @@ type normalizedFilter struct {
 	offset    int
 	month     *monthMatcher
 	muni      *textMatcher
-	prov      *textMatcher
+	prov      *provinceMatcher
 	ccaaM     *textMatcher
+}
+
+func (nf *normalizedFilter) matches(r *tableRow) bool {
+	return nf.month.matches(r.monthCode) &&
+		nf.muni.match(r.municipalityCode, r.municipalityName) &&
+		nf.prov.match(r) &&
+		nf.ccaaM.match(r.ccaaCode, r.ccaaName)
+}
+
+// filtersByCode reports whether provincia or ccaa was given as a numeric code.
+func (nf *normalizedFilter) filtersByCode() bool {
+	return (nf.prov != nil && nf.prov.province.isNum) || (nf.ccaaM != nil && nf.ccaaM.isNum)
 }
 
 func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*normalizedFilter, error) {
@@ -135,8 +187,8 @@ func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*n
 	if !ok {
 		return nil, &ValidationError{Message: fmt.Sprintf("unknown dataset %q", kind)}
 	}
-	nf := &normalizedFilter{year: f.Year, limit: f.Limit, offset: f.Offset}
-	if nf.year == 0 {
+	nf := &normalizedFilter{year: f.Year, yearGiven: f.Year != 0, limit: f.Limit, offset: f.Offset}
+	if !nf.yearGiven {
 		nf.year = currentYearMadrid(now())
 	}
 	if err := ValidateYear(def, nf.year, currentYearMadrid(now())); err != nil {
@@ -164,7 +216,8 @@ func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*n
 		if err != nil {
 			return nil, err
 		}
-		nf.prov = m
+		community := *m
+		nf.prov = &provinceMatcher{province: m, community: &community}
 		nf.provincia = m.raw
 	}
 	if strings.TrimSpace(f.CCAA) != "" {
@@ -179,6 +232,9 @@ func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*n
 		m, err := parseMonthFilter(f.Mes)
 		if err != nil {
 			return nil, err
+		}
+		if m.code != "" && m.code[:4] != strconv.Itoa(nf.year) {
+			return nil, &ValidationError{Message: fmt.Sprintf("mes %s does not belong to year %d; set year to %s or use a month number or name", m.code, nf.year, m.code[:4])}
 		}
 		nf.month = m
 		nf.mes = strings.TrimSpace(f.Mes)
@@ -235,192 +291,147 @@ func suppressionFor(suppressed int) *SuppressionInfo {
 	}
 }
 
-func buildMeta(def *DatasetDef, nf *normalizedFilter, source SourceInfo, loopback bool, datasetRows, matched, returned, suppressed int, months []MonthInfo, truncated bool) ResultMeta {
+// coverageWarnings reports months that SEPE has not published in the yearly file.
+func coverageWarnings(nf *normalizedFilter, months []MonthInfo) (monthMissing bool, warnings []string) {
+	published := make(map[string]bool, len(months))
+	codes := make([]string, 0, len(months))
+	for _, m := range months {
+		published[m.Code] = true
+		codes = append(codes, m.Code)
+	}
+	var missing []string
+	for mm := 1; mm <= 12; mm++ {
+		code := fmt.Sprintf("%d%02d", nf.year, mm)
+		if published[code] {
+			continue
+		}
+		missing = append(missing, code)
+		if nf.month != nil && nf.month.matches(code) {
+			monthMissing = true
+			warnings = append(warnings, fmt.Sprintf("Month %s is not published in the %d file (published: %s); the empty result does not mean zero.", code, nf.year, strings.Join(codes, ", ")))
+		}
+	}
+	if len(missing) > 0 {
+		warnings = append(warnings, fmt.Sprintf("Year %d is incomplete: SEPE publishes %d of 12 months (missing: %s); do not treat it as a full-year series.", nf.year, len(months), strings.Join(missing, ", ")))
+	}
+	return monthMissing, warnings
+}
+
+func buildMeta[T any](def *DatasetDef, nf *normalizedFilter, source SourceInfo, loopback bool, page *resultPage[T]) ResultMeta {
+	returned := len(page.rows)
+	_, _, truncated := pageBounds(page.matched, nf.offset, nf.limit)
 	meta := ResultMeta{
 		Dataset:          string(def.Kind),
 		Year:             nf.year,
 		Source:           source,
 		Query:            nf.queryInfo(),
 		LoopbackOverride: loopback,
-		DatasetRows:      datasetRows,
-		MatchedRows:      matched,
+		DatasetRows:      page.info.rows,
+		MatchedRows:      page.matched,
 		ReturnedRows:     returned,
 		Offset:           nf.offset,
 		Limit:            nf.limit,
 		Truncated:        truncated,
-		Months:           months,
-		SuppressedCells:  suppressed,
-		Suppression:      suppressionFor(suppressed),
+		Months:           page.info.months,
+		SuppressedCells:  page.suppressed,
+		Suppression:      suppressionFor(page.suppressed),
 		Columns:          def.Columns,
 	}
-	if meta.Months == nil {
-		meta.Months = []MonthInfo{}
-	}
 	var warnings []string
-	if suppressed > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d count cell(s) in the returned rows are masked by SEPE as '<5' (value=null, suppressed_lt5=true); do not interpret them as zero or as exact totals.", suppressed))
+	if page.suppressed > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d count cell(s) in the returned rows are masked by SEPE as '<5' (value=null, suppressed_lt5=true); do not interpret them as zero or as exact totals.", page.suppressed))
 	}
-	if matched == 0 {
+	monthMissing, coverage := coverageWarnings(nf, page.info.months)
+	switch {
+	case page.matched == 0 && !monthMissing:
 		warnings = append(warnings, "No rows matched the supplied filters.")
-	} else if truncated {
-		warnings = append(warnings, fmt.Sprintf("Results truncated: %d rows matched, showing %d from offset %d; increase limit or continue with offset.", matched, returned, nf.offset))
+	case page.matched > 0 && nf.offset >= page.matched:
+		warnings = append(warnings, fmt.Sprintf("Offset %d is past the last result: %d rows matched; use an offset below %d.", nf.offset, page.matched, page.matched))
+	case truncated:
+		warnings = append(warnings, fmt.Sprintf("Results truncated: %d rows matched, showing %d from offset %d; increase limit or continue with offset.", page.matched, returned, nf.offset))
 	}
-	if len(warnings) > 0 {
-		meta.Warnings = warnings
+	if page.realigned > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d matching row(s) had their CCAA name split over two columns by SEPE; the name was rebuilt from other rows of the same file.", page.realigned))
 	}
+	if def.Kind == KindGastos && nf.year == 2013 && nf.filtersByCode() {
+		warnings = append(warnings, "SEPE's 2013 benefits file mixes up some province and CCAA codes (Madrid has code 27 in January and February; La Rioja and Ceuta swap 17 and 18); filter by name instead of code.")
+	}
+	meta.Warnings = append(warnings, coverage...)
 	return meta
+}
+
+// fetchPage downloads (or reuses) one yearly file and collects the requested rows.
+func fetchPage[T any](ctx context.Context, c *Client, def *DatasetDef, nf *normalizedFilter, build rowBuilder[T]) (*resultPage[T], error) {
+	fileName := fmt.Sprintf(def.FileFmt, nf.year)
+	var page *resultPage[T]
+	_, _, err := c.fetchSnapshot(ctx, DatasetPathPrefix+fileName, fileName, func(body []byte) error {
+		var perr error
+		page, perr = collectPage(body, def, nf, build)
+		return perr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
+}
+
+// queryDataset runs one filtered query. When the caller gave no year and SEPE has not
+// published the current year yet, it falls back once to the previous year and says so.
+func queryDataset[T any](ctx context.Context, c *Client, kind DatasetKind, f SearchFilter, build rowBuilder[T]) (ResultMeta, []T, error) {
+	nf, err := normalizeFilter(kind, f, c.nowFunc)
+	if err != nil {
+		return ResultMeta{}, nil, err
+	}
+	def, _ := DatasetDefFor(kind)
+	fallbackWarning := ""
+	page, err := fetchPage(ctx, c, def, nf, build)
+	var notFound *NotFoundError
+	// A YYYYMM filter pins the year, so it never falls back.
+	pinned := nf.yearGiven || (nf.month != nil && nf.month.code != "")
+	if errors.As(err, &notFound) && !pinned && nf.year > def.FirstYear {
+		current := nf.year
+		nf.year--
+		page, err = fetchPage(ctx, c, def, nf, build)
+		if errors.As(err, &notFound) {
+			err = &NotFoundError{Message: fmt.Sprintf("%s; the default year %d is not published either", notFound.Message, current)}
+		}
+		fallbackWarning = fmt.Sprintf("SEPE has not published %d yet, so this result is for %d; pass the year explicitly to avoid this fallback.", current, nf.year)
+	}
+	if err != nil {
+		return ResultMeta{}, nil, err
+	}
+	fileName := fmt.Sprintf(def.FileFmt, nf.year)
+	meta := buildMeta(def, nf, c.sourceInfo(kind, nf.year, fileName), c.IsLoopbackOverride(), page)
+	if fallbackWarning != "" {
+		meta.Warnings = append([]string{fallbackWarning}, meta.Warnings...)
+	}
+	return meta, page.rows, nil
 }
 
 // QueryParo fetches, validates, and filters one yearly registered-unemployment dataset.
 func (c *Client) QueryParo(ctx context.Context, f SearchFilter) (*ParoResult, error) {
-	def, _ := DatasetDefFor(KindParo)
-	nf, err := normalizeFilter(KindParo, f, c.nowFunc)
+	meta, rows, err := queryDataset(ctx, c, KindParo, f, buildParoRow)
 	if err != nil {
 		return nil, err
 	}
-	fileName := fmt.Sprintf(def.FileFmt, nf.year)
-	path := DatasetPathPrefix + fileName
-	var parsed *parsedParo
-	if _, _, err := c.fetchSnapshot(ctx, path, fileName, func(body []byte) error {
-		p, perr := ParseParoCSV(body)
-		if perr != nil {
-			return perr
-		}
-		parsed = p
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if parsed == nil {
-		return nil, &FormatError{Message: fmt.Sprintf("%s: parsed dataset was unexpectedly empty", def.Kind)}
-	}
-
-	matchedIdx := make([]int, 0)
-	for i := range parsed.rows {
-		r := &parsed.rows[i]
-		if !nf.month.matches(r.MonthCode, r.MonthName) {
-			continue
-		}
-		if !nf.muni.match(r.MunicipalityCode, r.MunicipalityName) {
-			continue
-		}
-		if !nf.prov.match(r.ProvinceCode, r.ProvinceName) {
-			continue
-		}
-		if !nf.ccaaM.match(r.CCAACode, r.CCAAName) {
-			continue
-		}
-		matchedIdx = append(matchedIdx, i)
-	}
-	start, end, truncated := pageBounds(len(matchedIdx), nf.offset, nf.limit)
-	rows := make([]ParoRow, 0, end-start)
-	suppressed := 0
-	for _, idx := range matchedIdx[start:end] {
-		row := parsed.rows[idx]
-		suppressed += row.SuppressedCells
-		rows = append(rows, row)
-	}
-	meta := buildMeta(def, nf, c.sourceInfo(KindParo, nf.year, fileName), c.IsLoopbackOverride(), len(parsed.rows), len(matchedIdx), len(rows), suppressed, parsed.months, truncated)
 	return &ParoResult{ResultMeta: meta, Rows: rows}, nil
 }
 
 // QueryContratos fetches, validates, and filters one yearly contracts dataset.
 func (c *Client) QueryContratos(ctx context.Context, f SearchFilter) (*ContratosResult, error) {
-	def, _ := DatasetDefFor(KindContratos)
-	nf, err := normalizeFilter(KindContratos, f, c.nowFunc)
+	meta, rows, err := queryDataset(ctx, c, KindContratos, f, buildContratosRow)
 	if err != nil {
 		return nil, err
 	}
-	fileName := fmt.Sprintf(def.FileFmt, nf.year)
-	path := DatasetPathPrefix + fileName
-	var parsed *parsedContratos
-	if _, _, err := c.fetchSnapshot(ctx, path, fileName, func(body []byte) error {
-		p, perr := ParseContratosCSV(body)
-		if perr != nil {
-			return perr
-		}
-		parsed = p
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if parsed == nil {
-		return nil, &FormatError{Message: fmt.Sprintf("%s: parsed dataset was unexpectedly empty", def.Kind)}
-	}
-
-	matchedIdx := make([]int, 0)
-	for i := range parsed.rows {
-		r := &parsed.rows[i]
-		if !nf.month.matches(r.MonthCode, r.MonthName) {
-			continue
-		}
-		if !nf.muni.match(r.MunicipalityCode, r.MunicipalityName) {
-			continue
-		}
-		if !nf.prov.match(r.ProvinceCode, r.ProvinceName) {
-			continue
-		}
-		if !nf.ccaaM.match(r.CCAACode, r.CCAAName) {
-			continue
-		}
-		matchedIdx = append(matchedIdx, i)
-	}
-	start, end, truncated := pageBounds(len(matchedIdx), nf.offset, nf.limit)
-	rows := make([]ContratosRow, 0, end-start)
-	suppressed := 0
-	for _, idx := range matchedIdx[start:end] {
-		row := parsed.rows[idx]
-		suppressed += row.SuppressedCells
-		rows = append(rows, row)
-	}
-	meta := buildMeta(def, nf, c.sourceInfo(KindContratos, nf.year, fileName), c.IsLoopbackOverride(), len(parsed.rows), len(matchedIdx), len(rows), suppressed, parsed.months, truncated)
 	return &ContratosResult{ResultMeta: meta, Rows: rows}, nil
 }
 
 // QueryGastos fetches, validates, and filters one yearly benefit-expenditure dataset.
 func (c *Client) QueryGastos(ctx context.Context, f SearchFilter) (*GastosResult, error) {
-	def, _ := DatasetDefFor(KindGastos)
-	nf, err := normalizeFilter(KindGastos, f, c.nowFunc)
+	meta, rows, err := queryDataset(ctx, c, KindGastos, f, buildGastosRow)
 	if err != nil {
 		return nil, err
 	}
-	fileName := fmt.Sprintf(def.FileFmt, nf.year)
-	path := DatasetPathPrefix + fileName
-	var parsed *parsedGastos
-	if _, _, err := c.fetchSnapshot(ctx, path, fileName, func(body []byte) error {
-		p, perr := ParseGastosCSV(body)
-		if perr != nil {
-			return perr
-		}
-		parsed = p
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if parsed == nil {
-		return nil, &FormatError{Message: fmt.Sprintf("%s: parsed dataset was unexpectedly empty", def.Kind)}
-	}
-
-	matchedIdx := make([]int, 0)
-	for i := range parsed.rows {
-		r := &parsed.rows[i]
-		if !nf.month.matches(r.MonthCode, r.MonthName) {
-			continue
-		}
-		if !nf.prov.match(r.ProvinceCode, r.ProvinceName) {
-			continue
-		}
-		if !nf.ccaaM.match(r.CCAACode, r.CCAAName) {
-			continue
-		}
-		matchedIdx = append(matchedIdx, i)
-	}
-	start, end, truncated := pageBounds(len(matchedIdx), nf.offset, nf.limit)
-	rows := make([]GastosRow, 0, end-start)
-	for _, idx := range matchedIdx[start:end] {
-		rows = append(rows, parsed.rows[idx])
-	}
-	meta := buildMeta(def, nf, c.sourceInfo(KindGastos, nf.year, fileName), c.IsLoopbackOverride(), len(parsed.rows), len(matchedIdx), len(rows), 0, parsed.months, truncated)
 	return &GastosResult{ResultMeta: meta, Rows: rows}, nil
 }
 

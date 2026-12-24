@@ -1651,13 +1651,13 @@ func handleInitialize(id json.RawMessage, version string, params json.RawMessage
 					Error:   &rpcError{Code: -32602, Message: "invalid initialize params: clientInfo must be a JSON object"},
 				}, false
 			}
-			if rawName, ok := ci["name"]; ok {
-				var name string
-				if err := decodeStrictStringToken(rawName, &name); err != nil {
+			for _, key := range []string{"name", "version"} {
+				var s string
+				if err := decodeStrictStringToken(ci[key], &s); err != nil {
 					return rpcResponse{
 						JSONRPC: "2.0",
 						ID:      id,
-						Error:   &rpcError{Code: -32602, Message: "invalid initialize params: clientInfo.name must be a string"},
+						Error:   &rpcError{Code: -32602, Message: fmt.Sprintf("invalid initialize params: clientInfo.%s must be a string", key)},
 					}, false
 				}
 			}
@@ -1677,12 +1677,14 @@ func handleInitialize(id json.RawMessage, version string, params json.RawMessage
 			}, false
 		}
 	}
-	if clientProto == "" {
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Error:   &rpcError{Code: -32602, Message: "invalid initialize params: missing protocolVersion"},
-		}, false
+	for _, key := range []string{"protocolVersion", "capabilities", "clientInfo"} {
+		if _, ok := fields[key]; !ok {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Error:   &rpcError{Code: -32602, Message: "invalid initialize params: missing " + key},
+			}, false
+		}
 	}
 
 	return rpcResponse{
@@ -1728,7 +1730,7 @@ func filterProperties(includeMunicipio bool) map[string]any {
 			"type":        "string",
 			"minLength":   1,
 			"maxLength":   sepe.MaxFilterLen,
-			"description": "Province code (numeric) or accent/case-insensitive name substring (e.g. 'Almería' or '4').",
+			"description": "Province code (numeric) or accent/case-insensitive name substring in published or natural order (e.g. 'Almería', 'A Coruña', or '4').",
 		},
 		"ccaa": map[string]any{
 			"type":        "string",
@@ -1774,7 +1776,7 @@ func datasetToolSchema(firstYear int, includeMunicipio bool) map[string]any {
 		"type":        "integer",
 		"minimum":     firstYear,
 		"maximum":     2100,
-		"description": fmt.Sprintf("Dataset year (%d..latest published; omit for the current year in Europe/Madrid).", firstYear),
+		"description": fmt.Sprintf("Dataset year (%d..latest published; omit for the current year in Europe/Madrid, or the previous one, with a warning, if not published yet).", firstYear),
 	}
 	return map[string]any{
 		"type":                 "object",
@@ -1799,7 +1801,7 @@ func listTools() []toolDefinition {
 		},
 		{
 			Name:        "sepe_gastos_prestaciones",
-			Description: "Query SEPE unemployment benefit expenditure by province (Gastos_Prestaciones_<year>_csv.csv), in thousands of euros. Province-level only; TOTAL rows are flagged is_total=true.",
+			Description: "Query SEPE unemployment benefit expenditure by province (Gastos_Prestaciones_<year>_csv.csv), in thousands of euros. Province-level only; TOTAL rows (2019 onward) are flagged is_total=true.",
 			Annotations: dataToolAnnotations(),
 			InputSchema: datasetToolSchema(2010, false),
 		},

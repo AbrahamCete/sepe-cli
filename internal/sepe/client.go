@@ -789,6 +789,13 @@ func (c *Client) getDatasetBytes(ctx context.Context, path, datasetLabel string)
 			}
 		case http.StatusNotFound:
 			return nil, &NotFoundError{Message: fmt.Sprintf("upstream dataset %s not found (HTTP 404)", datasetLabel)}
+		case http.StatusPartialContent:
+			// This client never sends Range. SEPE's front cache sometimes replays another
+			// client's partial response (max-age=600), so the file is incomplete.
+			return nil, &UpstreamError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("upstream returned an incomplete cached copy of %s (HTTP 206); this is temporary, try again in about 10 minutes", datasetLabel),
+			}
 		case http.StatusServiceUnavailable:
 			delay, canRetry, ra := parseRetryAfterStrictly(resp.Header.Values("Retry-After"), c.nowFunc(), c.retryDelay)
 			if attempt == 0 && canRetry {

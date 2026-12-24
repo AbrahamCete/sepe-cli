@@ -1,10 +1,12 @@
 package sepe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,6 +39,11 @@ func newFixtureClient(t *testing.T, routes map[string][]byte) (*Client, *atomic.
 	srv, hits := fixtureServer(t, routes)
 	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	return NewClient(WithBaseURL(srv.URL), WithRetryDelay(0), WithNowFunc(func() time.Time { return fixedNow })), hits
+}
+
+// paroFixtureFor returns the paro fixture with its months moved to another year.
+func paroFixtureFor(year int) []byte {
+	return bytes.ReplaceAll(paroFixture(), []byte("2026"), []byte(strconv.Itoa(year)))
 }
 
 func baseRoutes() map[string][]byte {
@@ -387,7 +394,7 @@ func TestQueryNotFoundAndUpstreamErrors(t *testing.T) {
 	}
 
 	// Format errors are not cached: a repaired payload is fetched again.
-	routes[pathFor(KindParo, 2024)] = paroFixture()
+	routes[pathFor(KindParo, 2024)] = paroFixtureFor(2024)
 	if _, err := c.QueryParo(context.Background(), SearchFilter{Year: 2024}); err != nil {
 		t.Fatalf("expected repaired payload to succeed: %v", err)
 	}
@@ -404,7 +411,7 @@ func TestQueryDefaultYearAndClock(t *testing.T) {
 	}
 
 	// In 2027 the default year becomes 2027 and the year bound follows the wall clock.
-	srv, _ := fixtureServer(t, map[string][]byte{pathFor(KindParo, 2027): paroFixture()})
+	srv, _ := fixtureServer(t, map[string][]byte{pathFor(KindParo, 2027): paroFixtureFor(2027)})
 	c2027 := NewClient(WithBaseURL(srv.URL), WithNowFunc(func() time.Time {
 		return time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
 	}), WithRetryDelay(0))

@@ -206,7 +206,8 @@ var datasetDefs = []DatasetDef{
 		Notes: []string{
 			"11 semicolon-delimited columns after the banner and header rows; figures are in thousands of euros.",
 			"Older years use integer values; recent years use a comma decimal separator (e.g. 38821,05).",
-			"SEPE emits one TOTAL aggregate row per month with empty CA/province codes; it is flagged with is_total=true (derived field, not a CSV column).",
+			"Since 2019, SEPE adds one TOTAL aggregate row per month with empty CA/province codes; it is flagged with is_total=true (derived field, not a CSV column). Files for 2010-2018 have no TOTAL rows.",
+			"The 2013 file carries one extra column; its March rows split the CCAA name over two columns and are realigned, with a warning. Some of its province and CCAA codes are wrong upstream; filter 2013 by name.",
 		},
 	},
 }
@@ -310,6 +311,7 @@ func BuildCatalog() CatalogResult {
 		Notes: []string{
 			fmt.Sprintf("Schemas verified live on %s; newer yearly files may be published later.", VerifiedOn),
 			"SEPE masks small counts (<5) as the literal '<5'; masked cells are never turned into 0 and sums that include them are not exact.",
+			"Some published years are incomplete (for example 2013 and 2020); results carry a warning that lists the missing months.",
 			"Files are semicolon-delimited with a banner on line 1 and column headers on line 2.",
 		},
 	}
