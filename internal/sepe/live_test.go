@@ -2,6 +2,7 @@ package sepe
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -70,6 +71,8 @@ func TestLiveSEPEOpenData(t *testing.T) {
 		t.Fatalf("live cached query rows = %+v", again.Rows)
 	}
 
+	checkLivePlaces(t, ctx, c)
+
 	// Request 2: Gastos_Prestaciones_2026_csv.csv (~45 KB, comma-decimal thousands of euros).
 	gastos, err := c.QueryGastos(ctx, SearchFilter{Year: 2026, Mes: "202610"})
 	if err != nil {
@@ -95,5 +98,82 @@ func TestLiveSEPEOpenData(t *testing.T) {
 	}
 	if len(gastos.Months) < 10 {
 		t.Fatalf("live gastos months = %d, want at least 10", len(gastos.Months))
+	}
+}
+
+// checkLivePlaces verifies the alias tables and place warnings against the cached 2026 file.
+func checkLivePlaces(t *testing.T, ctx context.Context, c *Client) {
+	t.Helper()
+	all, err := c.QueryParo(ctx, SearchFilter{Year: 2026, Mes: "enero"})
+	if err != nil {
+		t.Fatalf("live places: %v", err)
+	}
+	if time.Since(all.FetchedAt) > 10*time.Minute || all.FetchedAt.After(time.Now()) {
+		t.Errorf("live fetched_at = %v", all.FetchedAt)
+	}
+	names := map[string]string{}
+	labels := map[string]string{} // folded full label -> code
+	provinces := map[string]bool{}
+	ccaas := map[string]bool{}
+	for _, r := range all.Rows {
+		names[r.MunicipalityCode] = r.MunicipalityName
+		labels[FoldSearch(r.MunicipalityName)] = r.MunicipalityCode
+		if natural := foldInvertedName(r.MunicipalityName); natural != "" {
+			labels[natural] = r.MunicipalityCode
+		}
+		provinces[r.ProvinceName] = true
+		ccaas[r.CCAAName] = true
+	}
+	for _, a := range municipalityAliases {
+		if names[a.code] != a.published {
+			t.Errorf("alias %v: SEPE publishes %q for %s, table says %q", a.names, names[a.code], a.code, a.published)
+		}
+		for _, name := range a.names {
+			if code, taken := labels[name]; taken && code != a.code {
+				t.Errorf("alias %q for %s hides the municipality %s with that name", name, a.code, code)
+			}
+		}
+	}
+	for name, label := range provinceAliases {
+		if !provinces[label] {
+			t.Errorf("province alias %q points to %q, which SEPE does not publish", name, label)
+		}
+	}
+	for name, label := range ccaaAliases {
+		if !ccaas[label] {
+			t.Errorf("ccaa alias %q points to %q, which SEPE does not publish", name, label)
+		}
+	}
+
+	villarreal, err := c.QueryParo(ctx, SearchFilter{Year: 2026, Municipio: "Villarreal", Mes: "enero"})
+	if err != nil || len(villarreal.Rows) != 1 || villarreal.Rows[0].MunicipalityName != "Vila-real" {
+		t.Errorf("live Villarreal = %+v, %v", villarreal, err)
+	}
+	palma, err := c.QueryParo(ctx, SearchFilter{Year: 2026, Municipio: "Palma", Mes: "enero"})
+	if err != nil {
+		t.Fatalf("live Palma: %v", err)
+	}
+	if w := strings.Join(palma.Warnings, "\n"); !strings.Contains(w, `"Palma" matches `) || !strings.Contains(w, "Palma de Mallorca (07040)") {
+		t.Errorf("live Palma warnings = %q", w)
+	}
+	for name, want := range map[string]string{
+		"Vizcaya": "Bizkaia", "Guipúzcoa": "Gipuzkoa", "Gerona": "Girona", "Orense": "Ourense", "Baleares": "Balears, Illes",
+	} {
+		res, err := c.QueryParo(ctx, SearchFilter{Year: 2026, Provincia: name, Mes: "enero", Limit: 1})
+		if err != nil || len(res.Rows) != 1 || res.Rows[0].ProvinceName != want {
+			t.Errorf("live provincia %s: %v, want %s", name, err, want)
+		}
+	}
+	for name, want := range map[string]string{
+		"Euskadi": "País Vasco", "Catalunya": "Cataluña", "Comunidad Valenciana": "Comunitat Valenciana",
+	} {
+		res, err := c.QueryParo(ctx, SearchFilter{Year: 2026, CCAA: name, Mes: "enero", Limit: 1})
+		if err != nil || len(res.Rows) != 1 || res.Rows[0].CCAAName != want {
+			t.Errorf("live ccaa %s: %v, want %s", name, err, want)
+		}
+	}
+	var ve *ValidationError
+	if _, err := c.QueryParo(ctx, SearchFilter{Year: 2026, Provincia: "Narnia"}); !errors.As(err, &ve) {
+		t.Errorf("live unknown province: %v", err)
 	}
 }

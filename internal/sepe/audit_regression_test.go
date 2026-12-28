@@ -57,7 +57,7 @@ func TestInvertedPlaceNamesMatchNaturalOrder(t *testing.T) {
 	cases := []struct {
 		name   string
 		filter SearchFilter
-		want   string // municipality code of the only match; empty means no match
+		want   string // municipality code of the only match
 	}{
 		{"province A Coruña", SearchFilter{Provincia: "A Coruña"}, "15030"},
 		{"province without accents", SearchFilter{Provincia: "a coruna"}, "15030"},
@@ -68,7 +68,6 @@ func TestInvertedPlaceNamesMatchNaturalOrder(t *testing.T) {
 		{"province Illes Balears", SearchFilter{Provincia: "Illes Balears"}, "07040"},
 		{"community name of a one-province community", SearchFilter{Provincia: "Comunidad de Madrid"}, "28004"},
 		{"another one-province community", SearchFilter{Provincia: "Región de Murcia"}, "30030"},
-		{"community of several provinces is not a province", SearchFilter{Provincia: "Galicia"}, ""},
 		{"ccaa Comunidad de Madrid", SearchFilter{CCAA: "Comunidad de Madrid"}, "28004"},
 		{"ccaa Región de Murcia", SearchFilter{CCAA: "Región de Murcia"}, "30030"},
 		{"ccaa Illes Balears", SearchFilter{CCAA: "Illes Balears"}, "07040"},
@@ -84,12 +83,6 @@ func TestInvertedPlaceNamesMatchNaturalOrder(t *testing.T) {
 			res, err := c.QueryParo(context.Background(), tc.filter)
 			if err != nil {
 				t.Fatalf("QueryParo: %v", err)
-			}
-			if tc.want == "" {
-				if len(res.Rows) != 0 {
-					t.Fatalf("unexpected rows: %+v", res.Rows)
-				}
-				return
 			}
 			if len(res.Rows) != 1 || res.Rows[0].MunicipalityCode != tc.want {
 				t.Fatalf("matched %d rows, want only %s: %+v", len(res.Rows), tc.want, res.Rows)
@@ -188,7 +181,9 @@ func TestGastos2013ExtraColumn(t *testing.T) {
 func gastosMonths(year, months int) []byte {
 	var rows []string
 	for m := 1; m <= months; m++ {
-		rows = append(rows, gastosRow(fmt.Sprintf("%d%02d", year, m), "1", "Andalucía", "4", "Almería"))
+		rows = append(rows,
+			gastosRow(fmt.Sprintf("%d%02d", year, m), "1", "Andalucía", "4", "Almería"),
+			gastosRow(fmt.Sprintf("%d%02d", year, m), "", "TOTAL", "", ""))
 	}
 	return joinCSV(gastosBanner, gastosHeader, rows...)
 }
@@ -205,7 +200,7 @@ func TestIncompleteYearWarnings(t *testing.T) {
 	}{
 		{"incomplete year", SearchFilter{Year: 2020}, "Year 2020 is incomplete: SEPE publishes 10 of 12 months (missing: 202011, 202012)", "No rows matched"},
 		{"unpublished month", SearchFilter{Year: 2020, Mes: "diciembre"}, "Month 202012 is not published", "No rows matched"},
-		{"unknown place in an incomplete year", SearchFilter{Year: 2020, Provincia: "Nowhere"}, "No rows matched", "Month 2020"},
+		{"places that do not overlap", SearchFilter{Year: 2020, Provincia: "Almería", CCAA: "TOTAL"}, "No rows matched", "Month 2020"},
 		{"complete year", SearchFilter{Year: 2021}, "", "incomplete"},
 	}
 	for _, tc := range cases {

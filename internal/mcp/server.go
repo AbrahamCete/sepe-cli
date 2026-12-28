@@ -1730,13 +1730,13 @@ func filterProperties(includeMunicipio bool) map[string]any {
 			"type":        "string",
 			"minLength":   1,
 			"maxLength":   sepe.MaxFilterLen,
-			"description": "Province code (numeric) or accent/case-insensitive name substring in published or natural order (e.g. 'Almería', 'A Coruña', or '4').",
+			"description": "Province code (numeric) or accent/case-insensitive name substring in published or natural order (e.g. 'Almería', 'A Coruña', or '4'). Common alternative names such as 'Vizcaya' are accepted; an unknown province is an error.",
 		},
 		"ccaa": map[string]any{
 			"type":        "string",
 			"minLength":   1,
 			"maxLength":   sepe.MaxFilterLen,
-			"description": "Autonomous Community code (numeric) or accent/case-insensitive name substring (e.g. 'Andalucía' or '1').",
+			"description": "Autonomous Community code (numeric) or accent/case-insensitive name substring (e.g. 'Andalucía' or '1'). Common alternative names such as 'Euskadi' are accepted; an unknown community is an error.",
 		},
 		"mes": map[string]any{
 			"type":        "string",
@@ -1764,7 +1764,7 @@ func filterProperties(includeMunicipio bool) map[string]any {
 			"type":        "string",
 			"minLength":   1,
 			"maxLength":   sepe.MaxFilterLen,
-			"description": "Municipality code (numeric, zero padding optional) or accent/case-insensitive name substring (e.g. 'Abla' or '04001').",
+			"description": "Municipality code (numeric, zero padding optional) or accent/case-insensitive name substring (e.g. 'Abla' or '04001'). Common alternative names such as 'Villarreal' select one municipality. A warning reports an unknown name or lists the municipalities when several match; do not add those together.",
 		}
 	}
 	return props

@@ -1375,3 +1375,33 @@ func TestMCPMarshalBoundedExcludesNewline(t *testing.T) {
 		t.Fatalf("trimmed payload = %d, want %d", len(got), limit)
 	}
 }
+
+func TestMCPPlaceFiltersOnEveryTool(t *testing.T) {
+	f := newMCPFixture(t)
+	s := startSession(t, f.client)
+	s.handshake()
+	id := 100
+	for _, tool := range []string{"sepe_paro_municipios", "sepe_contratos_municipios", "sepe_gastos_prestaciones"} {
+		for _, key := range []string{"provincia", "ccaa"} {
+			id++
+			payload, isErr := toolCallText(t, toolCall(s, id, tool, map[string]any{"year": 2026, key: "Narnia", "mes": "12"}))
+			body, _ := payload["error"].(map[string]any)
+			msg, _ := body["message"].(string)
+			if !isErr || body["code"] != "validation_error" || !strings.Contains(msg, "unknown "+key) {
+				t.Fatalf("%s %s: isError = %v, payload = %v", tool, key, isErr, payload)
+			}
+		}
+		id++
+		payload, isErr := toolCallText(t, toolCall(s, id, tool, map[string]any{"year": 2026, "ccaa": "Andalusia"}))
+		if matched, _ := payload["matched_rows"].(float64); isErr || matched < 1 {
+			t.Fatalf("%s alias: isError = %v, payload = %v", tool, isErr, payload)
+		}
+		if _, ok := payload["fetched_at"].(string); !ok {
+			t.Fatalf("%s: fetched_at missing: %v", tool, payload)
+		}
+	}
+	payload, isErr := toolCallText(t, toolCall(s, 200, "sepe_paro_municipios", map[string]any{"year": 2026, "municipio": "Rivendel"}))
+	if warnings := fmt.Sprint(payload["warnings"]); isErr || !strings.Contains(warnings, "Unknown municipio") {
+		t.Fatalf("unknown municipality: isError = %v, payload = %v", isErr, payload)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -170,6 +171,7 @@ type SuppressionInfo struct {
 type ResultMeta struct {
 	Dataset          string           `json:"dataset"`
 	Year             int              `json:"year"`
+	FetchedAt        time.Time        `json:"fetched_at"` // download time (UTC); the cache may be up to 30 minutes old
 	Source           SourceInfo       `json:"source"`
 	Query            QueryInfo        `json:"query"`
 	LoopbackOverride bool             `json:"loopback_override,omitempty"`

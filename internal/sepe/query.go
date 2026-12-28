@@ -93,6 +93,10 @@ type textMatcher struct {
 	num    int
 	isNum  bool
 
+	// A name listed as an alias selects one published place instead of a substring.
+	aliasName string // published label; empty when the filter is not an alias
+	aliasCode int    // INE code, for municipalities only
+
 	// Consecutive rows usually repeat the same name, so the last outcome is reused.
 	lastName  string
 	lastMatch bool
@@ -111,14 +115,52 @@ func newTextMatcher(field, raw string) (*textMatcher, error) {
 	return m, nil
 }
 
+// newMunicipalityMatcher resolves aliases to INE codes, which do not change between years.
+func newMunicipalityMatcher(raw string) (*textMatcher, error) {
+	m, err := newTextMatcher("municipio", raw)
+	if err != nil {
+		return nil, err
+	}
+	if alias := municipalityAliasIndex[m.folded]; alias != nil {
+		if m.aliasCode, err = ParseStrictBase10Int(alias.code); err != nil {
+			return nil, err
+		}
+		m.aliasName = alias.published
+	}
+	return m, nil
+}
+
+// newLabelMatcher resolves aliases to the published label of a province or community.
+func newLabelMatcher(field, raw string, aliases map[string]string) (*textMatcher, error) {
+	m, err := newTextMatcher(field, raw)
+	if err != nil {
+		return nil, err
+	}
+	m.aliasName = aliases[m.folded]
+	return m, nil
+}
+
 func (m *textMatcher) match(code, name string) bool {
 	if m == nil {
 		return true
 	}
-	if m.isNum {
-		if cn, err := ParseStrictBase10Int(code); err == nil && cn == m.num {
+	if m.isNum || m.aliasCode != 0 {
+		want := m.num
+		if m.aliasCode != 0 {
+			want = m.aliasCode
+		}
+		if cn, err := ParseStrictBase10Int(code); err == nil && cn == want {
 			return true
 		}
+	}
+	return m.aliasCode == 0 && m.matchPlaceName(name)
+}
+
+// matchPlaceName compares names only: an alias selects its published label, and any other
+// text is a substring search.
+func (m *textMatcher) matchPlaceName(name string) bool {
+	if m.aliasName != "" {
+		return name == m.aliasName
 	}
 	return m.matchName(name)
 }
@@ -152,7 +194,7 @@ func (m *provinceMatcher) match(r *tableRow) bool {
 	if m == nil || m.province.match(r.provinceCode, r.provinceName) {
 		return true
 	}
-	return singleProvinceCCAA[r.provinceName] && m.community.matchName(r.ccaaName)
+	return singleProvinceCCAA[r.provinceName] && m.community.matchPlaceName(r.ccaaName)
 }
 
 type normalizedFilter struct {
@@ -168,13 +210,8 @@ type normalizedFilter struct {
 	muni      *textMatcher
 	prov      *provinceMatcher
 	ccaaM     *textMatcher
-}
 
-func (nf *normalizedFilter) matches(r *tableRow) bool {
-	return nf.month.matches(r.monthCode) &&
-		nf.muni.match(r.municipalityCode, r.municipalityName) &&
-		nf.prov.match(r) &&
-		nf.ccaaM.match(r.ccaaCode, r.ccaaName)
+	ccaaAsProvince *textMatcher // the ccaa text read as a province, to explain mistakes
 }
 
 // filtersByCode reports whether provincia or ccaa was given as a numeric code.
@@ -204,7 +241,7 @@ func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*n
 		if def.Geometry != "municipality" {
 			return nil, &ValidationError{Message: fmt.Sprintf("municipio filter is not supported by %s (province-level dataset); use provincia or ccaa", kind)}
 		}
-		m, err := newTextMatcher("municipio", f.Municipio)
+		m, err := newMunicipalityMatcher(f.Municipio)
 		if err != nil {
 			return nil, err
 		}
@@ -212,17 +249,23 @@ func normalizeFilter(kind DatasetKind, f SearchFilter, now func() time.Time) (*n
 		nf.municipio = m.raw
 	}
 	if strings.TrimSpace(f.Provincia) != "" {
-		m, err := newTextMatcher("provincia", f.Provincia)
+		m, err := newLabelMatcher("provincia", f.Provincia, provinceAliases)
 		if err != nil {
 			return nil, err
 		}
-		community := *m
-		nf.prov = &provinceMatcher{province: m, community: &community}
+		community, err := newLabelMatcher("provincia", f.Provincia, ccaaAliases)
+		if err != nil {
+			return nil, err
+		}
+		nf.prov = &provinceMatcher{province: m, community: community}
 		nf.provincia = m.raw
 	}
 	if strings.TrimSpace(f.CCAA) != "" {
-		m, err := newTextMatcher("ccaa", f.CCAA)
+		m, err := newLabelMatcher("ccaa", f.CCAA, ccaaAliases)
 		if err != nil {
+			return nil, err
+		}
+		if nf.ccaaAsProvince, err = newLabelMatcher("ccaa", f.CCAA, provinceAliases); err != nil {
 			return nil, err
 		}
 		nf.ccaaM = m
@@ -323,6 +366,7 @@ func buildMeta[T any](def *DatasetDef, nf *normalizedFilter, source SourceInfo, 
 	meta := ResultMeta{
 		Dataset:          string(def.Kind),
 		Year:             nf.year,
+		FetchedAt:        page.fetchedAt.Truncate(time.Second),
 		Source:           source,
 		Query:            nf.queryInfo(),
 		LoopbackOverride: loopback,
@@ -341,9 +385,10 @@ func buildMeta[T any](def *DatasetDef, nf *normalizedFilter, source SourceInfo, 
 	if page.suppressed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d count cell(s) in the returned rows are masked by SEPE as '<5' (value=null, suppressed_lt5=true); do not interpret them as zero or as exact totals.", page.suppressed))
 	}
+	warnings = append(warnings, page.places.municipalityWarnings(nf)...)
 	monthMissing, coverage := coverageWarnings(nf, page.info.months)
 	switch {
-	case page.matched == 0 && !monthMissing:
+	case page.matched == 0 && !monthMissing && page.places.municipality:
 		warnings = append(warnings, "No rows matched the supplied filters.")
 	case page.matched > 0 && nf.offset >= page.matched:
 		warnings = append(warnings, fmt.Sprintf("Offset %d is past the last result: %d rows matched; use an offset below %d.", nf.offset, page.matched, page.matched))
@@ -364,7 +409,7 @@ func buildMeta[T any](def *DatasetDef, nf *normalizedFilter, source SourceInfo, 
 func fetchPage[T any](ctx context.Context, c *Client, def *DatasetDef, nf *normalizedFilter, build rowBuilder[T]) (*resultPage[T], error) {
 	fileName := fmt.Sprintf(def.FileFmt, nf.year)
 	var page *resultPage[T]
-	_, _, err := c.fetchSnapshot(ctx, DatasetPathPrefix+fileName, fileName, func(body []byte) error {
+	fetchedAt, _, err := c.fetchSnapshot(ctx, DatasetPathPrefix+fileName, fileName, func(body []byte) error {
 		var perr error
 		page, perr = collectPage(body, def, nf, build)
 		return perr
@@ -372,6 +417,11 @@ func fetchPage[T any](ctx context.Context, c *Client, def *DatasetDef, nf *norma
 	if err != nil {
 		return nil, err
 	}
+	// Checked after the snapshot is cached: a bad filter says nothing about the file.
+	if err := page.places.unknownPlaceError(nf); err != nil {
+		return nil, err
+	}
+	page.fetchedAt = fetchedAt
 	return page, nil
 }
 

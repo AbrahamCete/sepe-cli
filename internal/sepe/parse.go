@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -443,15 +444,17 @@ type resultPage[T any] struct {
 	matched    int
 	realigned  int // matching rows whose split CCAA label was rebuilt
 	suppressed int // masked cells within rows
+	places     placeFindings
+	fetchedAt  time.Time // when the file was downloaded, possibly before this query
 }
 
 // collectPage validates the whole payload but retains only the rows inside the
 // offset/limit window of nf.
 func collectPage[T any](body []byte, def *DatasetDef, nf *normalizedFilter, build rowBuilder[T]) (*resultPage[T], error) {
-	page := &resultPage[T]{rows: []T{}}
+	page := &resultPage[T]{rows: []T{}, places: newPlaceFindings()}
 	var row T
 	info, err := scanTable(body, def, nf.year, func(r *tableRow) error {
-		match := nf.matches(r)
+		match := page.places.observe(nf, r)
 		keep := match && page.matched >= nf.offset && (nf.limit == 0 || len(page.rows) < nf.limit)
 		masked, err := build(r, def, keep, &row)
 		if err != nil {

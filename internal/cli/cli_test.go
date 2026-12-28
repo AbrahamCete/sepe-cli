@@ -534,7 +534,30 @@ func TestZeroRowHumanOutput(t *testing.T) {
 	if code := h.run("paro", "--year", "2026", "--municipio", "NoExiste", "--human"); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
-	if !strings.Contains(h.out.String(), "(no rows)") || !strings.Contains(h.out.String(), "No rows matched") {
+	if !strings.Contains(h.out.String(), "(no rows)") || !strings.Contains(h.out.String(), `Unknown municipio "NoExiste"`) {
 		t.Fatalf("output = %s", h.out.String())
+	}
+}
+
+func TestPlaceFiltersOnEveryCommand(t *testing.T) {
+	h := newCLIHarness(t, cliRoutes())
+	for _, cmd := range []string{"paro", "contratos", "prestaciones"} {
+		for _, args := range [][]string{{"--provincia", "Narnia"}, {"--ccaa", "Narnia"}, {"--provincia", "Narnia", "--mes", "12"}} {
+			if code := h.run(append([]string{cmd, "--year", "2026"}, args...)...); code != ExitValidation {
+				t.Fatalf("%s %v: exit = %d, want %d", cmd, args, code, ExitValidation)
+			}
+			if h.out.Len() != 0 || !strings.Contains(h.err.String(), "validation_error") || !strings.Contains(h.err.String(), "Narnia") {
+				t.Fatalf("%s %v: stdout = %q, stderr = %q", cmd, args, h.out.String(), h.err.String())
+			}
+		}
+		if code := h.run(cmd, "--year", "2026", "--ccaa", "Andalusia"); code != ExitOK {
+			t.Fatalf("%s alias: exit = %d, stderr = %s", cmd, code, h.err.String())
+		}
+		if got := decodeJSON(t, h.out.Bytes()); got["matched_rows"] != float64(1) || got["fetched_at"] != "2026-06-15T12:00:00Z" {
+			t.Fatalf("%s alias: matched_rows = %v, fetched_at = %v", cmd, got["matched_rows"], got["fetched_at"])
+		}
+		if code := h.run(cmd, "--year", "2026", "--human"); code != ExitOK || !strings.Contains(h.out.String(), "Fetched: 2026-06-15T12:00:00Z") {
+			t.Fatalf("%s --human: exit = %d, output = %s", cmd, code, h.out.String())
+		}
 	}
 }

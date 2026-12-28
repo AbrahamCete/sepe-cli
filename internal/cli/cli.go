@@ -460,6 +460,9 @@ Flags:
   --offset N         Rows to skip before returning results (default 0)
   --human            Render sanitized human-readable output instead of JSON
 
+Common Spanish and co-official place names are accepted (Vizcaya, Euskadi, Villarreal).
+An unknown --provincia or --ccaa is an error (exit 2); an unknown --municipio, or one that
+matches several municipalities, adds a warning.
 Data: Servicio Público de Empleo Estatal - SEPE, CC-BY 4.0.
 Counts masked as '<5' are reported with value=null and suppressed_lt5=true.
 `, true
@@ -479,6 +482,9 @@ Flags:
   --offset N         Rows to skip before returning results (default 0)
   --human            Render sanitized human-readable output instead of JSON
 
+Common Spanish and co-official place names are accepted (Vizcaya, Euskadi, Villarreal).
+An unknown --provincia or --ccaa is an error (exit 2); an unknown --municipio, or one that
+matches several municipalities, adds a warning.
 Data: Servicio Público de Empleo Estatal - SEPE, CC-BY 4.0.
 Counts masked as '<5' are reported with value=null and suppressed_lt5=true.
 `, true
@@ -499,6 +505,8 @@ Flags:
 
 Since 2019, SEPE adds one TOTAL aggregate row per month (is_total=true, empty province
 fields); files for 2010-2018 have none.
+Common Spanish and co-official place names are accepted (Vizcaya, Euskadi). An unknown
+--provincia or --ccaa is an error (exit 2).
 Data: Servicio Público de Empleo Estatal - SEPE, CC-BY 4.0.
 `, true
 	case "catalog":

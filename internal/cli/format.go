@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AbrahamCete/sepe-cli/internal/sepe"
 )
@@ -222,6 +223,7 @@ func writeResultFooter(buf io.Writer, meta *sepe.ResultMeta) {
 		fmt.Fprintln(buf, "Note: loopback override in effect (SEPE_BASE_URL); data is served locally for testing.")
 	}
 	fmt.Fprintf(buf, "License: %s (%s)\n", sanitizeText(meta.Source.License), sanitizeText(meta.Source.LicenseURL))
+	fmt.Fprintf(buf, "Fetched: %s\n", meta.FetchedAt.Format(time.RFC3339))
 	fmt.Fprintf(buf, "Source: %s — %s\n", sanitizeText(meta.Source.Name), sanitizeText(meta.Source.DatasetURL))
 }
 

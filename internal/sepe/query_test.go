@@ -210,7 +210,7 @@ func TestQueryParoFilters(t *testing.T) {
 			wantTrunc:    false,
 		},
 		{
-			name:         "no rows emits warning",
+			name:         "unknown municipality emits warning",
 			filter:       SearchFilter{Year: 2026, Municipio: "NoExiste"},
 			wantMatched:  0,
 			wantReturned: 0,
@@ -218,7 +218,7 @@ func TestQueryParoFilters(t *testing.T) {
 				if len(res.Rows) != 0 || res.Rows == nil {
 					t.Fatalf("rows should be an empty non-nil slice: %#v", res.Rows)
 				}
-				if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "No rows matched") {
+				if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "Unknown municipio") {
 					t.Fatalf("warnings = %v", res.Warnings)
 				}
 			},

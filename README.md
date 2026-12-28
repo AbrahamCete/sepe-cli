@@ -19,6 +19,7 @@ The datasets are published by SEPE under **CC-BY 4.0**
 - **Honest Latin-1 decoding**: SEPE declares `text/csv;charset=UTF-8` while the bytes are Latin-1/Windows-1252; `sepe-cli` decodes them to UTF-8 without external dependencies, validates the exact column headers on line 2 (line 1 is SEPE's banner), and parses semicolon-delimited rows.
 - **Statistical suppression honesty**: SEPE masks small counts below 5 as the literal string `"<5"`. Masked cells are never converted to `0`; they keep `raw: "<5"`, `value: null`, and `suppressed_lt5: true`, with an explicit warning and `suppression` metadata (`aggregate_totals_exact: false`).
 - **Accent/case-insensitive search**: municipality, province, CCAA, and month filters fold Spanish accents and case (`almeria` matches `Almería`, `febrero` matches `Febrero de 2026`). Names published with the article or qualifier last also match in natural order: `A Coruña` matches `Coruña, A` and `Comunidad de Madrid` matches `Madrid, Comunidad de`. Results keep SEPE's labels unchanged.
+- **Common place names**: names that SEPE does not publish are accepted, such as `Vizcaya` (`Bizkaia`), `Euskadi` (`País Vasco`), or `Villarreal` (`Vila-real`). An unknown province or community is an error instead of an empty result, and a municipality filter that matches several towns lists them in a warning.
 - **JSON-first CLI with sanitized `--human` mode**: JSON by default; `--human` renders ANSI/C1/BiDi-sanitized output with a `Source:` footer and a loopback notice when `SEPE_BASE_URL` is active; stable exit codes (`0/1/2/3`).
 - **Hardened stdio MCP server (`sepe mcp`)**: 4 read-only tools with all four boolean annotations explicit, strict 3-phase handshake, symmetric 2 MiB frame caps, byte-accounted queues, active request-ID reservation through `stdout.Write` completion, whole-frame JSON validation (surrogates, depth 64, duplicate keys, hybrid envelopes), and wire C1/BiDi escaping.
 
@@ -70,7 +71,7 @@ When more rows match than `--limit` allows, the result has `truncated: true` and
 |---:|---|
 | `0` | Success |
 | `1` | Upstream, network, TLS, body-cap, data-format, or output write error (or canceled) |
-| `2` | Usage, flag, filter, or configuration error (including invalid `SEPE_BASE_URL`) |
+| `2` | Usage, flag, filter, or configuration error (including an unknown province or community and an invalid `SEPE_BASE_URL`) |
 | `3` | Dataset or year not found upstream (HTTP 404) |
 
 ## MCP Server (`sepe mcp`)
@@ -107,7 +108,10 @@ return `isError: true` with a safe `error.code` (`validation_error`, `not_found`
 - `Gastos_Prestaciones_2013` carries one extra column. Its March rows split the CCAA name over two columns; the label is rebuilt from other rows of the same file and a warning says so. The file also publishes some wrong codes (Madrid has province code 27 in January and February; La Rioja and Ceuta swap CCAA codes 17 and 18). They are kept as published, so filter 2013 by name; code filters add a warning.
 - **Some years are incomplete**: 2013 has only January-April (January-March for gastos), and 2020 stops in November (October for gastos). Any year with fewer than 12 months, including the current one, carries a warning that lists the missing months.
 - A file with no data rows, invalid month codes, or months from another year is rejected (exit `1`).
-- `--municipio` / `municipio` matches a numeric code (zero padding optional) or a case/accent-insensitive name **substring**; combine with `--mes` to narrow results (for example `Abla` also matches `Villablanca`).
+- `--municipio` / `municipio` matches a numeric code (zero padding optional) or a case/accent-insensitive name **substring**; combine with `--mes` to narrow results (for example `Abla` also matches `Villablanca`). When the matching rows belong to several municipalities, a warning lists them with their codes (at most 15), so their counts are not added together by mistake.
+- Well-known alternative names select exactly one place, by INE code for municipalities: `Villarreal` returns `Vila-real`, not `Villarreal de Huerva`. When other municipalities contain the same text, a warning names the ones left out; use the full name or the code to get them. `Palma` is not an alias because SEPE publishes `Palma de Mallorca` and 11 other names that contain it.
+- An unknown `provincia` or `ccaa` (name or code) is a `validation_error` (exit `2`), even when the requested month is not published either. An unknown `municipio` returns no rows and a specific warning.
+- `fetched_at` is the UTC time when the CSV was downloaded. In `sepe mcp` it can be up to 30 minutes old because of the cache.
 - Default year is the current year in Europe/Madrid (embedded `time/tzdata`). If SEPE has not published that file yet, as happens every January, the previous year is used and a warning says so. An explicit `--year` never falls back (exit `3`). Available years: paro/contratos 2006+, gastos 2010+, up to the current year.
 - Live-verified quirks: `robots.txt` does not disallow the CSV directory; the server sets session cookies that `sepe-cli` never stores or resends.
 
